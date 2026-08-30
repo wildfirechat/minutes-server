@@ -28,7 +28,7 @@ minutes-server/
 |----|------|
 | 后端 | Spring Boot 2.2 + JPA + MySQL |
 | 前端 | Vue 3 + Vite + Element Plus + Pinia |
-| 通信 | WildfireChat SDK |
+| 通信 | WildfireChat SDK 1.4.9 + avenginekit 1.2.2（音视频，支持多实例） |
 
 ## 快速开始
 
@@ -38,11 +38,27 @@ minutes-server/
 # 编译运行
 mvn spring-boot:run
 
-# 或打包后运行
-mvn clean -Djavacpp.platform=linux-x86_64 package -DskipTests
+# 或打包后运行（默认 linux-x86_64）
+mvn clean -Djavacpp.platform=linux-x86_64 -Dmaven.test.skip=true package
 java -jar target/minutes-server-0.1.jar
 ```
-> 只支持linux x86_64和maxos arm64这2个平台，其他平台不支持。
+
+需要分平台打包，支持 `linux + x86_64`、`linux + aarch64`、`macos + arm64` 和 `windows + x86_64` 平台，分别如下：
+
+```bash
+mvn -Djavacpp.platform=linux-x86_64 -Dmaven.test.skip=true package
+mvn -Djavacpp.platform=linux-arm64 -Dwebrtc.platform=linux-aarch64 -Dmaven.test.skip=true package
+mvn -Djavacpp.platform=macosx-arm64 -Dwebrtc.platform=macos-aarch64 -Dmaven.test.skip=true package
+mvn -Djavacpp.platform=windows-x86_64 -Dwebrtc.platform=windows-x86_64 -Dmaven.test.skip=true package
+```
+
+> 注意：在 Windows PowerShell 中，带点的 `-D` 参数必须加引号，否则会被错误拆分：
+> ```powershell
+> mvn "-Djavacpp.platform=windows-x86_64" "-Dwebrtc.platform=windows-x86_64" -Dmaven.test.skip=true package
+> ```
+> 或在 cmd 中执行原命令即可。
+>
+> linux 系统对 glibc 版本有要求：`linux + x86_64` 和 `linux + aarch64` 均要求 glibc 2.29 及以上（即 Debian 11+ / Ubuntu 20.04+，不支持 CentOS 8、Debian 10）。
 
 ### 前端
 
