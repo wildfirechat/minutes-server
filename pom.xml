@@ -22,7 +22,7 @@
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		<project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 		<java.version>1.8</java.version>
-		<wfc.sdk.version>1.4.7</wfc.sdk.version>
+		<wfc.sdk.version>1.4.9</wfc.sdk.version>
 		<wfc.avsdk.version>1.2.2</wfc.avsdk.version>
 		<netty.version>4.1.12.Final</netty.version>
 		<log4j2.version>2.17.1</log4j2.version>
@@ -93,13 +93,13 @@
 		<dependency>
 			<groupId>org.apache.httpcomponents</groupId>
 			<artifactId>httpclient</artifactId>
-			<version>4.5.13</version>
+			<version>4.5.14</version>
 		</dependency>
 
 		<dependency>
 			<groupId>org.apache.httpcomponents</groupId>
 			<artifactId>httpmime</artifactId>
-			<version>4.5.13</version>
+			<version>4.5.14</version>
 		</dependency>
 
 		<dependency>
@@ -142,7 +142,7 @@
 			<artifactId>avenginekit</artifactId>
 			<version>${wfc.avsdk.version}</version>
 			<scope>system</scope>
-			<systemPath>${project.basedir}/src/lib/avenginekit-1.2.2.jar</systemPath>
+			<systemPath>${project.basedir}/src/lib/avenginekit-${wfc.avsdk.version}.jar</systemPath>
 		</dependency>
 
 		<dependency>
@@ -164,22 +164,6 @@
 			<version>0.8.0</version>
 			<scope>system</scope>
 			<systemPath>${project.basedir}/src/lib/webrtc-java-0.9.0-SNAPSHOT.jar</systemPath>
-		</dependency>
-
-		<dependency>
-			<groupId>dev.onvoid.webrtc</groupId>
-			<artifactId>webrtc-java-linux-x86_64</artifactId>
-			<version>0.1.0</version>
-			<scope>system</scope>
-			<systemPath>${project.basedir}/src/lib/webrtc-java-0.9.0-SNAPSHOT-linux-x86_64.jar</systemPath>
-		</dependency>
-
-		<dependency>
-			<groupId>dev.onvoid.webrtc</groupId>
-			<artifactId>webrtc-java-macos-aarch64</artifactId>
-			<version>0.1.0</version>
-			<scope>system</scope>
-			<systemPath>${project.basedir}/src/lib/webrtc-java-0.9.0-SNAPSHOT-macos-aarch64.jar</systemPath>
 		</dependency>
 
 		<dependency>
@@ -211,6 +195,86 @@
 			<scope>runtime</scope>
 		</dependency>
 	</dependencies>
+
+	<!-- 指定 webrtc-java 平台架构打包，例如：
+	     mvn package                            （默认 linux-x86_64，要求 glibc >= 2.29）
+	     mvn -Dwebrtc.platform=linux-aarch64 package  （要求 glibc >= 2.29）
+	     mvn -Dwebrtc.platform=macos-aarch64  package
+	     mvn -Dwebrtc.platform=windows-x86_64 package  -->
+	<profiles>
+		<profile>
+			<id>webrtc-linux-x86_64</id>
+			<activation>
+				<activeByDefault>true</activeByDefault>
+			</activation>
+			<dependencies>
+				<dependency>
+					<groupId>dev.onvoid.webrtc</groupId>
+					<artifactId>webrtc-java-linux-x86_64</artifactId>
+					<version>0.1.0</version>
+					<scope>system</scope>
+					<systemPath>${project.basedir}/src/lib/webrtc-java-0.9.0-SNAPSHOT-linux-x86_64.jar</systemPath>
+				</dependency>
+			</dependencies>
+		</profile>
+
+		<profile>
+			<id>webrtc-linux-aarch64</id>
+			<activation>
+				<property>
+					<name>webrtc.platform</name>
+					<value>linux-aarch64</value>
+				</property>
+			</activation>
+			<dependencies>
+				<dependency>
+					<groupId>dev.onvoid.webrtc</groupId>
+					<artifactId>webrtc-java-linux-aarch64</artifactId>
+					<version>0.1.0</version>
+					<scope>system</scope>
+					<systemPath>${project.basedir}/src/lib/webrtc-java-0.9.0-SNAPSHOT-linux-aarch64.jar</systemPath>
+				</dependency>
+			</dependencies>
+		</profile>
+
+		<profile>
+			<id>webrtc-macos-aarch64</id>
+			<activation>
+				<property>
+					<name>webrtc.platform</name>
+					<value>macos-aarch64</value>
+				</property>
+			</activation>
+			<dependencies>
+				<dependency>
+					<groupId>dev.onvoid.webrtc</groupId>
+					<artifactId>webrtc-java-macos-aarch64</artifactId>
+					<version>0.1.0</version>
+					<scope>system</scope>
+					<systemPath>${project.basedir}/src/lib/webrtc-java-0.9.0-SNAPSHOT-macos-aarch64.jar</systemPath>
+				</dependency>
+			</dependencies>
+		</profile>
+
+		<profile>
+			<id>webrtc-windows-x86_64</id>
+			<activation>
+				<property>
+					<name>webrtc.platform</name>
+					<value>windows-x86_64</value>
+				</property>
+			</activation>
+			<dependencies>
+				<dependency>
+					<groupId>dev.onvoid.webrtc</groupId>
+					<artifactId>webrtc-java-windows-x86_64</artifactId>
+					<version>0.1.0</version>
+					<scope>system</scope>
+					<systemPath>${project.basedir}/src/lib/webrtc-java-0.9.0-SNAPSHOT-windows-x86_64.jar</systemPath>
+				</dependency>
+			</dependencies>
+		</profile>
+	</profiles>
 
 	<build>
 		<plugins>

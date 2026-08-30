@@ -40,6 +40,11 @@ public class CallService {
     @Value("${janus.ip.replace.map:}")
     private String janusIpReplaceMap;
 
+    //是否只发送音视频，不接收对方的音视频流（仅对高级版音视频有效），true为只发不收。
+    //会议纪要机器人需要接收音频做转写，默认false。
+    @Value("${call.send.only:false}")
+    private boolean sendOnly;
+
     @Autowired
     private TranscriptionRecordRepository transcriptionRecordRepository;
 
@@ -60,20 +65,24 @@ public class CallService {
 
     private final Set<String> sessionMap = new ConcurrentSkipListSet<>();
 
+    //新版avenginekit不再使用单例，每个机器人/终端一个引擎实例，实例数量不受限制
+    private AVEngineKit avEngineKit;
+
     @PostConstruct
     private void init() {
         this.robotSignalServer = new RobotSignalServer(robotService);
         //1. 初始化音视频SDK
-        AVEngineKit.getInstance().init(robotImId, robotSignalServer, callSession -> {
+        avEngineKit = new AVEngineKit();
+        avEngineKit.init(robotImId, robotSignalServer, callSession -> {
             callSession.setAudioDevice(new AsrAudioDevice(callSession.getConversation(), callSession.getCallId(), robotImId, robotService, transcriptionRecordRepository, mWebsocketUrl, executor));
             callSession.setEventCallback(new CallCallback(callSession.getCallId()));
             callSession.setWebinarAudio(true);
             sessionMap.add(callSession.getCallId());
             recordParticipant(callSession.getCallId(), callSession.getConversation().getTarget());
-            callSession.answer(true);
+            callSession.answer(true, sendOnly);
         });
 
-        //2. 设置Janus公网IP到内网IP的替换映射
+        //2. 设置Janus公网IP到内网IP的替换映射（全局生效，只需设置一次）
         if (StringUtils.hasText(janusIpReplaceMap)) {
             Map<String, String> ipReplaceMap = new HashMap<>();
             String[] pairs = janusIpReplaceMap.split(",");
@@ -84,13 +93,13 @@ public class CallService {
                 }
             }
             if (!ipReplaceMap.isEmpty()) {
-                AVEngineKit.getInstance().setRemoteSdpIpReplaceMap(ipReplaceMap);
+                AVEngineKit.setRemoteSdpIpReplaceMap(ipReplaceMap);
                 LOG.info("Set Janus remote SDP IP replace map: {}", ipReplaceMap);
             }
         }
 
-        //3. 打开webrtc的日志，一般不用打开，除非出现问题需要debug
-//        AVEngineKit.getInstance().enableWebRTCLog();
+        //3. 打开webrtc的日志，一般不用打开，除非出现问题需要debug（全局生效）
+//        AVEngineKit.enableWebRTCLog();
     }
 
 
@@ -100,7 +109,8 @@ public class CallService {
         }
 
         Conversation conversation = new Conversation(2, conferenceId, 0);
-        CallSession callSession = AVEngineKit.getInstance().joinConference(conferenceId, pin, true, advance, true, new AsrAudioDevice(conversation, conferenceId, robotImId, robotService, transcriptionRecordRepository, mWebsocketUrl, executor), new CallCallback(conferenceId), 0, null);
+        //新版接口参数为(conferenceId, pin, audience, webinarAudio, sendOnly, ...)，已移除advanceEngine参数（新版SDK自动判断会议引擎类型）
+        CallSession callSession = avEngineKit.joinConference(conferenceId, pin, true, true, sendOnly, new AsrAudioDevice(conversation, conferenceId, robotImId, robotService, transcriptionRecordRepository, mWebsocketUrl, executor), new CallCallback(conferenceId), 0, null);
         sessionMap.add(conferenceId);
     }
 
@@ -196,10 +206,10 @@ public class CallService {
     }
 
     public void onConferenceEvent(String event) {
-        AVEngineKit.getInstance().onConferenceEvent(event);
+        avEngineKit.onConferenceEvent(event);
     }
 
     public void onReceiveMessage(OutputMessageData messageData) {
-        AVEngineKit.getInstance().onReceiveCallMessage(messageData);
+        avEngineKit.onReceiveCallMessage(messageData);
     }
 }
