@@ -75,44 +75,17 @@ public class MeetingSummaryService {
     @Autowired
     private RobotService robotService;
 
+    /**
+     * 会议纪要：校正转写内容并生成纪要，每个参会人员私聊各发一份。
+     */
     @Async("asyncExecutor")
     public void generateAndSendSummary(String conferenceId, String robotId) {
         LOG.info("Start generating meeting summary for conferenceId={}", conferenceId);
 
         try {
-            Thread.sleep(3000);
-
-            Pageable checkPageable = PageRequest.of(0, 1, Sort.by("createdAt").ascending());
-            Page<TranscriptionRecord> checkPage = transcriptionRecordRepository.findPageByConferenceIdOrderByCreatedAtAsc(conferenceId, checkPageable);
-            if (!checkPage.hasContent()) {
-                LOG.info("No transcription records found for conferenceId={}, skip summary", conferenceId);
+            String summary = correctAndSaveSummary(conferenceId);
+            if (summary == null) {
                 return;
-            }
-
-            correctTranscriptions(conferenceId);
-
-            String summary = generateSummary(conferenceId);
-            if (summary == null || summary.isEmpty()) {
-                LOG.warn("LLM returned empty summary for conferenceId={}", conferenceId);
-                return;
-            }
-
-            try {
-                Optional<MeetingSummary> existing = meetingSummaryRepository.findByConferenceId(conferenceId);
-                MeetingSummary meetingSummary;
-                if (existing.isPresent()) {
-                    meetingSummary = existing.get();
-                    meetingSummary.setSummary(summary);
-                    LOG.info("Updated existing meeting summary for conferenceId={}", conferenceId);
-                } else {
-                    meetingSummary = new MeetingSummary();
-                    meetingSummary.setConferenceId(conferenceId);
-                    meetingSummary.setSummary(summary);
-                    LOG.info("Saved new meeting summary for conferenceId={}", conferenceId);
-                }
-                meetingSummaryRepository.save(meetingSummary);
-            } catch (Exception e) {
-                LOG.error("Failed to save meeting summary to database for conferenceId={}", conferenceId, e);
             }
 
             List<ConferenceParticipant> participants = conferenceParticipantRepository.findByConferenceIdOrderByCreatedAtDesc(conferenceId);
@@ -127,27 +100,102 @@ public class MeetingSummaryService {
                     .collect(Collectors.toList());
 
             for (String userId : participantUserIds) {
-                try {
-                    Conversation conversation = new Conversation(0, userId, 0);
-                    MeetingMinutesMessageContent meetingContent = new MeetingMinutesMessageContent();
-                    meetingContent.setText("【会议纪要】\n\n" + summary);
-                    meetingContent.setMeetingId(conferenceId);
-                    meetingContent.setTitle("【会议纪要】");
-
-                    IMResult<cn.wildfirechat.pojos.SendMessageResult> result = robotService.sendMessage(robotId, conversation, meetingContent.encode());
-                    if (result != null && result.getErrorCode() == ErrorCode.ERROR_CODE_SUCCESS) {
-                        LOG.info("Sent meeting summary to userId={} for conferenceId={}", userId, conferenceId);
-                    } else {
-                        LOG.error("Failed to send meeting summary to userId={} for conferenceId={}, code={}", userId, conferenceId, result != null ? result.getCode() : "null");
-                    }
-                } catch (Exception e) {
-                    LOG.error("Failed to send meeting summary to userId={} for conferenceId={}", userId, conferenceId, e);
-                }
+                // 会议按参会人员发送，每人一份私聊纪要
+                sendSummaryMessage(new Conversation(0, userId, 0), robotId, conferenceId, summary, "userId=" + userId);
             }
 
             LOG.info("Meeting summary process completed for conferenceId={}", conferenceId);
         } catch (Exception e) {
             LOG.error("Failed to generate meeting summary for conferenceId={}", conferenceId, e);
+        }
+    }
+
+    /**
+     * 通话纪要：校正转写内容并生成纪要，纪要发送到通话对应的会话
+     * （单聊通话发到与对方的单聊会话，群通话发到该群会话）。
+     */
+    @Async("asyncExecutor")
+    public void generateAndSendCallSummary(String callId, String robotId, Conversation conversation) {
+        LOG.info("Start generating call summary for callId={}", callId);
+
+        try {
+            if (conversation == null) {
+                LOG.error("Conversation is null, skip call summary for callId={}", callId);
+                return;
+            }
+
+            String summary = correctAndSaveSummary(callId);
+            if (summary == null) {
+                return;
+            }
+
+            sendSummaryMessage(conversation, robotId, callId, summary, "conversation=" + conversation.getTarget());
+
+            LOG.info("Call summary process completed for callId={}", callId);
+        } catch (Exception e) {
+            LOG.error("Failed to generate call summary for callId={}", callId, e);
+        }
+    }
+
+    /**
+     * 校正转写内容、生成纪要并入库，返回纪要文本；没有转写内容或生成失败时返回null。
+     * 会议和通话共用该流程。
+     */
+    private String correctAndSaveSummary(String id) throws InterruptedException {
+        // 等待通话/会议结束前最后的转写结果落库
+        Thread.sleep(3000);
+
+        Pageable checkPageable = PageRequest.of(0, 1, Sort.by("createdAt").ascending());
+        Page<TranscriptionRecord> checkPage = transcriptionRecordRepository.findPageByConferenceIdOrderByCreatedAtAsc(id, checkPageable);
+        if (!checkPage.hasContent()) {
+            LOG.info("No transcription records found for id={}, skip summary", id);
+            return null;
+        }
+
+        correctTranscriptions(id);
+
+        String summary = generateSummary(id);
+        if (summary == null || summary.isEmpty()) {
+            LOG.warn("LLM returned empty summary for id={}", id);
+            return null;
+        }
+
+        try {
+            Optional<MeetingSummary> existing = meetingSummaryRepository.findByConferenceId(id);
+            MeetingSummary meetingSummary;
+            if (existing.isPresent()) {
+                meetingSummary = existing.get();
+                meetingSummary.setSummary(summary);
+                LOG.info("Updated existing summary for id={}", id);
+            } else {
+                meetingSummary = new MeetingSummary();
+                meetingSummary.setConferenceId(id);
+                meetingSummary.setSummary(summary);
+                LOG.info("Saved new summary for id={}", id);
+            }
+            meetingSummaryRepository.save(meetingSummary);
+        } catch (Exception e) {
+            LOG.error("Failed to save summary to database for id={}", id, e);
+        }
+
+        return summary;
+    }
+
+    private void sendSummaryMessage(Conversation conversation, String robotId, String id, String summary, String targetDesc) {
+        try {
+            MeetingMinutesMessageContent meetingContent = new MeetingMinutesMessageContent();
+            meetingContent.setText("【会议纪要】\n\n" + summary);
+            meetingContent.setMeetingId(id);
+            meetingContent.setTitle("【会议纪要】");
+
+            IMResult<cn.wildfirechat.pojos.SendMessageResult> result = robotService.sendMessage(robotId, conversation, meetingContent.encode());
+            if (result != null && result.getErrorCode() == ErrorCode.ERROR_CODE_SUCCESS) {
+                LOG.info("Sent meeting summary to {} for id={}", targetDesc, id);
+            } else {
+                LOG.error("Failed to send meeting summary to {} for id={}, code={}", targetDesc, id, result != null ? result.getCode() : "null");
+            }
+        } catch (Exception e) {
+            LOG.error("Failed to send meeting summary to {} for id={}", targetDesc, id, e);
         }
     }
 

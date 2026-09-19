@@ -8,6 +8,7 @@ import cn.wildfirechat.app.repository.ConferenceParticipantRepository;
 import cn.wildfirechat.app.repository.TranscriptionRecordRepository;
 import cn.wildfirechat.pojos.Conversation;
 import cn.wildfirechat.pojos.OutputMessageData;
+import cn.wildfirechat.proto.ProtoConstants;
 import cn.wildfirechat.sdk.RobotService;
 import cn.wildfirechat.sdk.model.IMResult;
 import dev.onvoid.webrtc.media.video.VideoTrack;
@@ -73,14 +74,7 @@ public class CallService {
         this.robotSignalServer = new RobotSignalServer(robotService);
         //1. 初始化音视频SDK
         avEngineKit = new AVEngineKit();
-        avEngineKit.init(robotImId, robotSignalServer, callSession -> {
-            callSession.setAudioDevice(new AsrAudioDevice(callSession.getConversation(), callSession.getCallId(), robotImId, robotService, transcriptionRecordRepository, mWebsocketUrl, executor));
-            callSession.setEventCallback(new CallCallback(callSession.getCallId()));
-            callSession.setWebinarAudio(true);
-            sessionMap.add(callSession.getCallId());
-            recordParticipant(callSession.getCallId(), callSession.getConversation().getTarget());
-            callSession.answer(true, sendOnly);
-        });
+        avEngineKit.init(robotImId, robotSignalServer, this::onReceiveCall);
 
         //2. 设置Janus公网IP到内网IP的替换映射（全局生效，只需设置一次）
         if (StringUtils.hasText(janusIpReplaceMap)) {
@@ -102,6 +96,24 @@ public class CallService {
 //        AVEngineKit.enableWebRTCLog();
     }
 
+    /**
+     * 收到来电（单聊通话、多人通话，以及被拉入通话）时接听，并开始录音转写。
+     * 通话过程中不发送任何消息，通话结束后再校正、总结，并把纪要发送到该通话对应的会话。
+     */
+    private void onReceiveCall(CallSession callSession) {
+        Conversation conversation = callSession.getConversation();
+        //通话场景只记录转写内容，不发送实时转写消息
+        callSession.setAudioDevice(new AsrAudioDevice(conversation, callSession.getCallId(), robotImId, robotService, transcriptionRecordRepository, mWebsocketUrl, executor, false));
+        callSession.setEventCallback(new CallCallback(callSession.getCallId(), conversation));
+        callSession.setWebinarAudio(true);
+        sessionMap.add(callSession.getCallId());
+        //单聊通话的会话target就是对方用户ID，先记录一份；群通话的参会人员由onParticipantJoined/onParticipantConnected回调记录
+        if (conversation != null && conversation.getType() == ProtoConstants.ConversationType.ConversationType_Private) {
+            recordParticipant(callSession.getCallId(), conversation.getTarget());
+        }
+        callSession.answer(true, sendOnly);
+    }
+
 
     public void joinConference(String conferenceId, String pin, boolean advance) {
         if(sessionMap.contains(conferenceId)) {
@@ -110,15 +122,20 @@ public class CallService {
 
         Conversation conversation = new Conversation(2, conferenceId, 0);
         //新版接口参数为(conferenceId, pin, audience, webinarAudio, sendOnly, ...)，已移除advanceEngine参数（新版SDK自动判断会议引擎类型）
-        CallSession callSession = avEngineKit.joinConference(conferenceId, pin, true, true, sendOnly, new AsrAudioDevice(conversation, conferenceId, robotImId, robotService, transcriptionRecordRepository, mWebsocketUrl, executor), new CallCallback(conferenceId), 0, null);
+        //会议纪要按参会人员私聊发送，CallCallback的conversation传null
+        CallSession callSession = avEngineKit.joinConference(conferenceId, pin, true, true, sendOnly, new AsrAudioDevice(conversation, conferenceId, robotImId, robotService, transcriptionRecordRepository, mWebsocketUrl, executor), new CallCallback(conferenceId, null), 0, null);
         sessionMap.add(conferenceId);
     }
 
     private class CallCallback implements CallEventCallback {
-        private final String conferenceId;
+        /** 会议ID或者通话ID */
+        private final String id;
+        /** 通话对应的会话；会议纪要按参会人员私聊发送，所以会议场景为null */
+        private final Conversation conversation;
 
-        public CallCallback(String conferenceId) {
-            this.conferenceId = conferenceId;
+        public CallCallback(String id, Conversation conversation) {
+            this.id = id;
+            this.conversation = conversation;
         }
 
         @Override
@@ -128,12 +145,12 @@ public class CallService {
 
         @Override
         public void onParticipantJoined(CallSession callSession, String userId) {
-            recordParticipant(conferenceId, userId);
+            recordParticipant(id, userId);
         }
 
         @Override
         public void onParticipantConnected(CallSession callSession, String userId) {
-            recordParticipant(conferenceId, userId);
+            recordParticipant(id, userId);
         }
 
         @Override
@@ -150,8 +167,14 @@ public class CallService {
 
         @Override
         public void onCallEnd(CallSession callSession, CallEndReason endReason) {
-            sessionMap.remove(conferenceId);
-            meetingSummaryService.generateAndSendSummary(conferenceId, robotImId);
+            sessionMap.remove(id);
+            if (conversation == null) {
+                //会议：校正、总结后按参会人员私聊发送纪要
+                meetingSummaryService.generateAndSendSummary(id, robotImId);
+            } else {
+                //通话：校正、总结后发送纪要到通话对应的会话
+                meetingSummaryService.generateAndSendCallSummary(id, robotImId, conversation);
+            }
         }
     };
 

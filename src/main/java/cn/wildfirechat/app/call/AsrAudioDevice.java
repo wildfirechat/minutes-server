@@ -46,6 +46,11 @@ public class AsrAudioDevice implements AudioDevice {
     private final TranscriptionRecordRepository transcriptionRecordRepository;
     private final String websocketUrl;
     private final Executor executor;
+    /**
+     * 是否把实时的转写内容发送到会话中。
+     * 会议场景为true，转写内容实时发送；通话场景为false，只记录，通话结束后统一发送纪要。
+     */
+    private final boolean sendTranscriptionMessage;
     private volatile CallSession callSession;
 
     private class Recorder implements Runnable {
@@ -264,37 +269,42 @@ public class AsrAudioDevice implements AudioDevice {
             String content = matcher.group(3);
             String segmentName = conferenceId + "--" + userId + "-[" + matcher.group(1) + "+" + matcher.group(2) + "]";
 
-            TranscriptionRecord record = new TranscriptionRecord();
-
-            try {
-                if(message.contains("[") && message.contains("]")) {
-                    message = (message.substring(message.indexOf("]")+1).trim());
-                }
-                if(StringUtils.isEmpty(message)) {
-                    return;
-                }
-                TranscriptionMessageContent msgcontent = new TranscriptionMessageContent();
-                msgcontent.setTranscriptionId(timestampMs);
-                msgcontent.setTimestamp(timestampMs);
-                msgcontent.setMeetingId(conferenceId);
-                msgcontent.setUserId(userId);
-                msgcontent.setContent(message);
-                msgcontent.setDuration((int)(duration*1000));
-
-                IMResult<SendMessageResult> result = robotService.sendMessage(robotId, conversation, msgcontent.encode());
-                if (result != null && result.getErrorCode() == ErrorCode.ERROR_CODE_SUCCESS) {
-                    LOG.info("Send websocket text message success");
-                    if (result.getResult() != null) {
-                        record.setMessageId(result.getResult().getMessageUid());
-                    }
-                } else {
-                    LOG.error("Send websocket text message error {}", result != null ? result.getCode() : "null");
-                }
-            } catch (Exception e) {
-                LOG.error("Send websocket text message exception", e);
+            // 解析 [timestamp_ms+duration]text 格式
+            String text = message;
+            if(text.contains("[") && text.contains("]")) {
+                text = text.substring(text.indexOf("]") + 1).trim();
+            }
+            if(StringUtils.isEmpty(text)) {
+                return;
             }
 
-            // 解析 [timestamp_ms+duration]text 格式
+            TranscriptionRecord record = new TranscriptionRecord();
+
+            // 会议场景实时发送转写内容到会话；通话场景不发送消息，只在通话结束后统一发送纪要
+            if (sendTranscriptionMessage) {
+                try {
+                    TranscriptionMessageContent msgcontent = new TranscriptionMessageContent();
+                    msgcontent.setTranscriptionId(timestampMs);
+                    msgcontent.setTimestamp(timestampMs);
+                    msgcontent.setMeetingId(conferenceId);
+                    msgcontent.setUserId(userId);
+                    msgcontent.setContent(text);
+                    msgcontent.setDuration((int)(duration*1000));
+
+                    IMResult<SendMessageResult> result = robotService.sendMessage(robotId, conversation, msgcontent.encode());
+                    if (result != null && result.getErrorCode() == ErrorCode.ERROR_CODE_SUCCESS) {
+                        LOG.info("Send websocket text message success");
+                        if (result.getResult() != null) {
+                            record.setMessageId(result.getResult().getMessageUid());
+                        }
+                    } else {
+                        LOG.error("Send websocket text message error {}", result != null ? result.getCode() : "null");
+                    }
+                } catch (Exception e) {
+                    LOG.error("Send websocket text message exception", e);
+                }
+            }
+
             record.setConferenceId(conferenceId);
             record.setUserId(realUserId);
             record.setTimestampMs(timestampMs);
@@ -334,6 +344,14 @@ public class AsrAudioDevice implements AudioDevice {
 
 
     public AsrAudioDevice(Conversation conversation, String conferenceId, String robotId, RobotService robotService, TranscriptionRecordRepository transcriptionRecordRepository, String websocketUrl, Executor executor) {
+        this(conversation, conferenceId, robotId, robotService, transcriptionRecordRepository, websocketUrl, executor, true);
+    }
+
+    /**
+     * @param sendTranscriptionMessage 是否把实时的转写内容发送到会话中。
+     *                                 会议场景传true；通话场景传false（只记录内容，通话结束后发送纪要）。
+     */
+    public AsrAudioDevice(Conversation conversation, String conferenceId, String robotId, RobotService robotService, TranscriptionRecordRepository transcriptionRecordRepository, String websocketUrl, Executor executor, boolean sendTranscriptionMessage) {
         this.conversation = conversation;
         this.conferenceId = conferenceId;
         this.robotId = robotId;
@@ -341,6 +359,7 @@ public class AsrAudioDevice implements AudioDevice {
         this.transcriptionRecordRepository = transcriptionRecordRepository;
         this.websocketUrl = websocketUrl;
         this.executor = executor;
+        this.sendTranscriptionMessage = sendTranscriptionMessage;
     }
 
     @Override
