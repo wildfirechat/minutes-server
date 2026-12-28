@@ -52,4 +52,18 @@ public class MinutesController {
         String conferenceId = request == null ? null : request.getConferenceId();
         return Result.success(minutesService.status(conferenceId));
     }
+
+    /**
+     * 关闭会议纪要，即机器人退会。
+     *
+     * 会立即生成纪要并发送给参会人，关闭后该会议无法再次开启纪要。
+     * 幂等：本就不在纪要中时直接返回当前状态成功。
+     */
+    @PostMapping("/stop")
+    public Result<MinutesStatusResponse> stop(@RequestBody StartMinutesRequest request, HttpServletRequest httpRequest) {
+        String userId = (String) httpRequest.getAttribute(AuthFilter.USER_ID_KEY);
+        LOG.info("Stop minutes, conferenceId={}, userId={}",
+                request == null ? null : request.getConferenceId(), userId);
+        return Result.success(minutesService.stop(request == null ? null : request.getConferenceId()));
+    }
 }

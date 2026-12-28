@@ -34,7 +34,7 @@ minutes-server/
 
 ### 后端
 
-> 启动前需确保 IM 侧已创建机器人并配置好回调，详见 [创建会议纪要机器人](#创建会议纪要机器人)。
+> 启动前需确保 IM 侧已创建机器人并配置好回调，详见 [创建纪要助手（机器人）](#创建纪要助手机器人)。
 
 ```bash
 # 编译运行
@@ -71,9 +71,9 @@ npm run dev        # 开发
 npm run build      # 构建（产物输出到 src/main/resources/static）
 ```
 
-## 创建会议纪要机器人
+## 创建纪要助手（机器人）
 
-会议纪要服务依赖一个 IM 机器人（默认 ID `robotminutes`）。服务本身不再自动创建机器人，需由运维在 IM 侧手工创建并配置。
+会议纪要服务依赖一个 IM 机器人（默认 ID `robotminutes`，客户端显示名为“纪要助手”）。服务本身不再自动创建机器人，需由运维在 IM 侧手工创建并配置。
 
 ### 1. 写入机器人数据
 
@@ -82,7 +82,7 @@ npm run build      # 构建（产物输出到 src/main/resources/static）
 ```sql
 -- 机器人用户信息，_type=1 表示机器人；_dt 为更新时间戳（毫秒）
 insert into t_user (`_uid`,`_name`,`_display_name`,`_portrait`,`_type`,`_dt`)
-values ('robotminutes','robotminutes','会议纪要','',1,UNIX_TIMESTAMP()*1000);
+values ('robotminutes','robotminutes','纪要助手','',1,UNIX_TIMESTAMP()*1000);
 
 -- 机器人配置，_callback 指向本服务的消息回调地址
 insert into t_robot (`_uid`,`_owner`,`_secret`,`_callback`,`_state`,`_dt`)
@@ -94,7 +94,7 @@ values ('robotminutes','admin','123456','http://<本服务IP>:8883/robot/recvmsg
 | 字段 | 值 | 说明 |
 | --- | --- | --- |
 | `t_user._uid` / `t_robot._uid` | `robotminutes` | 必须与 `config/application.properties` 的 `robot.im_id` 一致 |
-| `t_user._display_name` | `会议纪要` | 客户端显示的机器人名称 |
+| `t_user._display_name` | `纪要助手` | 客户端显示的机器人名称 |
 | `t_user._portrait` | 空或头像 URL | 机器人头像 |
 | `t_user._type` | `1` | 固定为 1，表示机器人 |
 | `t_robot._owner` | `admin` | 机器人归属用户，需为已存在的 IM 用户 |
@@ -212,9 +212,40 @@ Headers: authToken: <token>
 | `NOT_STARTED` | 从未开启纪要 | 显示「开启纪要」 |
 | `JOINING` | 已发起入会，尚未连通 | 显示「连接中」并轮询 |
 | `JOINED` | 已入会，正在转写（`joined=true`） | 显示「纪要中」并禁用按钮 |
-| `ENDED` | 已结束 | 显示「查看纪要」 |
+| `ENDED` | 已生成纪要（不能再开启） | 显示「查看纪要」 |
 
 `joined` 字段等价于 `phase == JOINED`，客户端只判断这一个字段即可。
+
+> 会议中的客户端也可以直接用会议成员列表判断：成员里存在纪要机器人（`robot.im_id`）即表示纪要已开启，无需调用本接口。
+
+### 关闭会议纪要
+
+```
+POST /api/minutes/stop
+Headers: authToken: <token>
+```
+
+```json
+{ "conferenceId": "2613800331" }
+```
+
+关闭即**让机器人退出会议、停止转写**，但**不生成纪要**。
+
+纪要只在一种情况下产生：**机器人一直留在会议中，直到会议自然结束**（收到会议销毁事件 / 参会人全部离开）。此时才会根据完整转写生成纪要并私聊发送给参会人。
+
+因此：
+
+| 操作序列 | 结果 |
+| --- | --- |
+| 开启 → 会议结束 | 生成并发送纪要 |
+| 开启 → 关闭 | 不生成纪要 |
+| 开启 → 关闭 → 再开启 → 会议结束 | 生成并发送纪要（覆盖两段转写） |
+| 开启 → 关闭 → 会议结束（未再开启） | **没有纪要** |
+
+> - 关闭后可以随时再次调用 `/api/minutes/start` 重新开启，转写会接着之前的记录继续累积。
+> - 只有已生成纪要（`phase=ENDED`）的会议不能再开启，此时再调 `start` 会返回成功但不入会。
+> - 幂等：本就不在纪要中时直接返回当前状态成功。
+> - 客户端关闭前建议二次确认，明确告知「若会议结束前未重新开启则没有纪要」。
 
 ## 主要功能
 

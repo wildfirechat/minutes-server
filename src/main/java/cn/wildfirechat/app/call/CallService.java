@@ -93,6 +93,13 @@ public class CallService {
         private final String startedBy;
         private final long startedAt;
         private volatile boolean connected;
+        /**
+         * 是否抑制结束时的纪要生成。
+         *
+         * 客户端主动「关闭纪要」时置为 true：机器人退会但不出纪要，之后可以重新开启；
+         * 只有机器人一直留到会议自然结束，才会生成并发送纪要。
+         */
+        private volatile boolean suppressSummary;
 
         LiveSession(String id, boolean conference, String startedBy, long startedAt) {
             this.id = id;
@@ -123,6 +130,14 @@ public class CallService {
 
         void setConnected(boolean connected) {
             this.connected = connected;
+        }
+
+        public boolean isSuppressSummary() {
+            return suppressSummary;
+        }
+
+        void setSuppressSummary(boolean suppressSummary) {
+            this.suppressSummary = suppressSummary;
         }
     }
 
@@ -276,6 +291,43 @@ public class CallService {
         return Collections.emptyList();
     }
 
+    /**
+     * 主动结束指定会议/通话的会话，即机器人退会。
+     *
+     * @param id             会议/通话 ID
+     * @param generateSummary 退会时是否生成并发送纪要。
+     *                        客户端「关闭纪要」传 false —— 只停止转写，不出纪要，之后可以重新开启；
+     *                        传 true 时语义等同会议自然结束。
+     * @return true 表示已向 SDK 发起退会；false 表示当前不在会中或发起失败
+     */
+    public boolean leaveSession(String id, boolean generateSummary) {
+        if (id == null || id.isEmpty()) {
+            return false;
+        }
+        LiveSession live = liveSessions.get(id);
+        if (live == null) {
+            return false;
+        }
+        // 必须在 endCall 之前置位：onCallEnd 可能在 endCall 内同步触发
+        live.setSuppressSummary(!generateSummary);
+        try {
+            for (CallSession session : avEngineKit.getAllSessions()) {
+                if (session != null && id.equals(session.getCallId())) {
+                    LOG.info("Leave session {}, generateSummary={}", id, generateSummary);
+                    session.endCall();
+                    return true;
+                }
+            }
+            // SDK 里已找不到对应会话，清掉内存残留，避免状态一直卡在「进行中」
+            liveSessions.remove(id, live);
+            LOG.warn("No SDK session found for {}, cleaned stale live state", id);
+            return false;
+        } catch (Exception e) {
+            LOG.error("Failed to leave session {}", id, e);
+            return false;
+        }
+    }
+
     private class CallCallback implements CallEventCallback {
         /** 会议ID或者通话ID */
         private final String id;
@@ -323,7 +375,13 @@ public class CallService {
 
         @Override
         public void onCallEnd(CallSession callSession, CallEndReason endReason) {
-            liveSessions.remove(id);
+            LiveSession live = liveSessions.remove(id);
+            // 客户端主动关闭纪要时只停止转写，不生成纪要；之后可以重新开启。
+            // 只有机器人一直留到会议结束时才产生纪要。
+            if (live != null && live.isSuppressSummary()) {
+                LOG.info("Session {} ended by intentional stop, skip summary", id);
+                return;
+            }
             if (conversation == null) {
                 //会议：校正、总结后按参会人员私聊发送纪要
                 meetingSummaryService.generateAndSendSummary(id, robotImId);

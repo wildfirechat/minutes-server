@@ -21,7 +21,6 @@
 <script setup>
 import { ref, onMounted, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import { Loading } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { login, getAccount, getConfigData } from '@/api'
@@ -126,7 +125,6 @@ async function doLogin() {
           authStore.setAuthToken(authToken)
         }
         loginStatus.value = 1
-        ElMessage.success('登录成功')
       } catch (err) {
         loginStatus.value = -1
         error.value = true

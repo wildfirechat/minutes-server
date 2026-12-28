@@ -11,7 +11,8 @@ public enum ErrorCode {
     AUTH_CODE_MISSING(1001, "缺少authCode"),
     AUTH_CODE_INVALID(1002, "无效的authCode"),
     NOT_FOUND(1003, "记录不存在"),
-    MINUTES_START_FAILED(1004, "开启会议纪要失败");
+    MINUTES_START_FAILED(1004, "开启会议纪要失败"),
+    MINUTES_STOP_FAILED(1005, "关闭会议纪要失败");
 
     private final int code;
     private final String message;

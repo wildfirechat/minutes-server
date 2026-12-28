@@ -6,7 +6,6 @@ import cn.wildfirechat.app.dto.minutes.MinutesStatusResponse;
 import cn.wildfirechat.app.dto.minutes.StartMinutesRequest;
 import cn.wildfirechat.app.entity.MeetingSummary;
 import cn.wildfirechat.app.exception.BizException;
-import cn.wildfirechat.app.repository.ConferenceParticipantRepository;
 import cn.wildfirechat.app.repository.MeetingSummaryRepository;
 import cn.wildfirechat.app.repository.TranscriptionRecordRepository;
 import org.slf4j.Logger;
@@ -31,9 +30,6 @@ public class MinutesService {
 
     @Autowired
     private CallService callService;
-
-    @Autowired
-    private ConferenceParticipantRepository conferenceParticipantRepository;
 
     @Autowired
     private MeetingSummaryRepository meetingSummaryRepository;
@@ -81,22 +77,45 @@ public class MinutesService {
     }
 
     /**
-     * 该会议是否已进入过纪要流程。
+     * 关闭会议纪要，即机器人退会。
      *
-     * 判定依据（任一成立）：
-     *  1. 内存中会话仍在进行；
-     *  2. 已生成会议总结；
-     *  3. 已有参会人记录（机器人在会中观测到过人，说明入过会）。
+     * 只停止转写与参会人记录，**不生成纪要**；之后可以再次调用 start 重新开启。
+     * 只有机器人一直留到会议自然结束，才会生成并发送纪要。
+     *
+     * 幂等：本就不在纪要中时直接返回当前状态成功。
+     */
+    public MinutesStatusResponse stop(String conferenceId) {
+        if (!StringUtils.hasText(conferenceId)) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "缺少conferenceId");
+        }
+        String id = conferenceId.trim();
+
+        if (!callService.isLive(id)) {
+            LOG.info("Minutes for conference {} is not running, nothing to stop", id);
+            return buildStatus(id);
+        }
+
+        // generateSummary=false：关闭只停止转写，不出纪要
+        boolean left = callService.leaveSession(id, false);
+        if (!left) {
+            throw new BizException(ErrorCode.MINUTES_STOP_FAILED, "关闭会议纪要失败，请稍后重试");
+        }
+        LOG.info("Minutes for conference {} stopped by request", id);
+        return buildStatus(id);
+    }
+
+    /**
+     * 该会议是否已有纪要，不能再次开启。
+     *
+     * 只以「已生成纪要」为准：纪要一旦产生，说明会议已结束（机器人留到了最后），
+     * 再开启没有意义。主动关闭纪要不会产生纪要，因此允许重新开启。
      */
     private boolean hasRunBefore(String conferenceId) {
         if (callService.isLive(conferenceId)) {
             return true;
         }
         try {
-            if (meetingSummaryRepository.findByConferenceId(conferenceId).isPresent()) {
-                return true;
-            }
-            return conferenceParticipantRepository.existsByConferenceId(conferenceId);
+            return meetingSummaryRepository.findByConferenceId(conferenceId).isPresent();
         } catch (Exception e) {
             // 查询异常时按未运行过处理，交给 joinConference 的原子占位兜底防重
             LOG.warn("Failed to check minutes history for conference {}", conferenceId, e);
@@ -130,12 +149,13 @@ public class MinutesService {
         }
 
         Optional<MeetingSummary> summary = meetingSummaryRepository.findByConferenceId(conferenceId);
-        boolean hasParticipants = conferenceParticipantRepository.existsByConferenceId(conferenceId);
 
-        if (summary.isPresent() || hasParticipants) {
+        // 只有「已生成纪要」才算真正结束。
+        // 主动关闭纪要不会产生纪要，此时视为未开启，允许再次 start。
+        if (summary.isPresent()) {
             response.setPhase(MinutesStatusResponse.Phase.ENDED);
             response.setJoined(false);
-            response.setHasSummary(summary.isPresent());
+            response.setHasSummary(true);
             response.setEndedAt(summary.map(MeetingSummary::getCreatedAt)
                     .map(java.util.Date::getTime)
                     .orElse(null));
@@ -147,7 +167,7 @@ public class MinutesService {
         response.setPhase(MinutesStatusResponse.Phase.NOT_STARTED);
         response.setJoined(false);
         response.setHasSummary(false);
-        response.setTranscriptionCount(0L);
+        response.setTranscriptionCount(safeCount(conferenceId));
         response.setParticipants(Collections.emptyList());
         return response;
     }
