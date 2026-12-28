@@ -34,6 +34,8 @@ minutes-server/
 
 ### 后端
 
+> 启动前需确保 IM 侧已创建机器人并配置好回调，详见 [创建会议纪要机器人](#创建会议纪要机器人)。
+
 ```bash
 # 编译运行
 mvn spring-boot:run
@@ -68,6 +70,74 @@ npm install
 npm run dev        # 开发
 npm run build      # 构建（产物输出到 src/main/resources/static）
 ```
+
+## 创建会议纪要机器人
+
+会议纪要服务依赖一个 IM 机器人（默认 ID `robotminutes`）。服务本身不再自动创建机器人，需由运维在 IM 侧手工创建并配置。
+
+### 1. 写入机器人数据
+
+在 IM 服务使用的数据库中执行（库名以实际部署为准，常见为 `wfchat`）：
+
+```sql
+-- 机器人用户信息，_type=1 表示机器人；_dt 为更新时间戳（毫秒）
+insert into t_user (`_uid`,`_name`,`_display_name`,`_portrait`,`_type`,`_dt`)
+values ('robotminutes','robotminutes','会议纪要','',1,UNIX_TIMESTAMP()*1000);
+
+-- 机器人配置，_callback 指向本服务的消息回调地址
+insert into t_robot (`_uid`,`_owner`,`_secret`,`_callback`,`_state`,`_dt`)
+values ('robotminutes','admin','123456','http://<本服务IP>:8883/robot/recvmsg',0,UNIX_TIMESTAMP()*1000);
+```
+
+各字段说明：
+
+| 字段 | 值 | 说明 |
+| --- | --- | --- |
+| `t_user._uid` / `t_robot._uid` | `robotminutes` | 必须与 `config/application.properties` 的 `robot.im_id` 一致 |
+| `t_user._display_name` | `会议纪要` | 客户端显示的机器人名称 |
+| `t_user._portrait` | 空或头像 URL | 机器人头像 |
+| `t_user._type` | `1` | 固定为 1，表示机器人 |
+| `t_robot._owner` | `admin` | 机器人归属用户，需为已存在的 IM 用户 |
+| `t_robot._secret` | `123456` | 必须与 `robot.im_secret` 一致，否则机器人调用 IM 接口会鉴权失败 |
+| `t_robot._callback` | `http://<本服务IP>:8883/robot/recvmsg` | 消息回调地址，需为本服务可被 IM 访问到的地址 |
+| `t_robot._state` | `0` | 正常状态 |
+| `t_user._dt` / `t_robot._dt` | `UNIX_TIMESTAMP()*1000` | 更新时间戳（毫秒）；固定值如 `1` 也能插入，但建议用当前时间 |
+
+> 如果使用管理 API 创建机器人，`secret` 由 IM 生成，需把生成结果同步到 `robot.im_secret`。
+
+### 2. 配置会议事件回调
+
+会议事件需要通过 IM 服务的配置文件（`wildfirechat.conf`）回调到本服务，否则机器人收不到入会/离会通知，纪要无法生成：
+
+```properties
+## 会议创建事件（必需）
+conference.create_callback http://<本服务IP>:8883/robot/recvmsg/conference
+
+## 会议销毁事件（必需，触发纪要生成）
+conference.destroy_callback http://<本服务IP>:8883/robot/recvmsg/conference
+
+## 会议成员事件（建议配置，用于追踪参会者进出）
+## 回调体为 PojoConferenceMemberEvent，eventName 用于区分事件类型
+conference.member_event_callback http://<本服务IP>:8883/robot/recvmsg/conference
+```
+
+> - `create_callback` 与 `destroy_callback` 是纪要生成的关键路径，必须配置。
+> - 配置了 `conference.member_event_callback` 后，旧的 `member_join_callback` / `member_leave_callback` / `member_publish_callback` / `member_unpublish_callback` 会自动失效，避免同一事件回调两次。
+> - 具体配置项名称随 IM 版本略有差异，请以实际部署版本的 `wildfirechat.conf` 中 `conference.` 开头的注释说明为准。
+> - 会议回调是**单线程**回调，接收服务必须与 IM 在同一内网，且需快速返回，否则会影响会议事件处理。
+> - IM 与本服务分开部署时，上述回调地址中的 `<本服务IP>` 必须是 IM 能访问到的地址；若本服务在容器内且非 host 网络，需改用宿主机 IP 或容器网关地址。
+
+### 3. 确认配置一致
+
+机器人创建完成后，核对 `config/application.properties`：
+
+```properties
+robot.im_id=robotminutes
+robot.im_secret=123456
+robot.api_url=http://<IM服务IP>
+```
+
+三项分别对应 `t_robot._uid`、`t_robot._secret` 以及 IM 服务的机器人 API 地址（默认 80 端口）。
 
 ## 主要功能
 
