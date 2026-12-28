@@ -39,7 +39,7 @@ import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/webapi")
-@CrossOrigin(origins = "*", allowedHeaders = "*")
+@CrossOrigin(origins = "*", allowedHeaders = "*", exposedHeaders = "authToken")
 public class WebLoginController {
     private static final Logger LOG = LoggerFactory.getLogger(WebLoginController.class);
 

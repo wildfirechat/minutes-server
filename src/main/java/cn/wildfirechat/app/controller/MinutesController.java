@@ -20,7 +20,7 @@ import javax.servlet.http.HttpServletRequest;
  */
 @RestController
 @RequestMapping("/api/minutes")
-@CrossOrigin(origins = "*", allowedHeaders = "*")
+@CrossOrigin(origins = "*", allowedHeaders = "*", exposedHeaders = "authToken")
 public class MinutesController {
     private static final Logger LOG = LoggerFactory.getLogger(MinutesController.class);
 
@@ -64,6 +64,6 @@ public class MinutesController {
         String userId = (String) httpRequest.getAttribute(AuthFilter.USER_ID_KEY);
         LOG.info("Stop minutes, conferenceId={}, userId={}",
                 request == null ? null : request.getConferenceId(), userId);
-        return Result.success(minutesService.stop(request == null ? null : request.getConferenceId()));
+        return Result.success(minutesService.stop(request == null ? null : request.getConferenceId(), userId));
     }
 }

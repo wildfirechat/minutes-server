@@ -139,6 +139,28 @@ robot.api_url=http://<IM服务IP>
 
 三项分别对应 `t_robot._uid`、`t_robot._secret` 以及 IM 服务的机器人 API 地址（默认 80 端口）。
 
+## 仅会议主持人可开启/关闭纪要
+
+默认情况下（`owner.check.enabled=true`），服务端会校验调用者是否是会议主持人；客户端也会隐藏非主持人的入口，这里是**防绕过**的兜底。
+
+- 主持人来源：应用服务（wf-app-server）的 **`wfapp.app_conference`** 表 `owner` 字段（客户端建会走应用服务 `/conference/create`，服务端把当前登录用户写成 owner）；
+- 与 minutes 库同一个 MySQL 实例 ⇒ 直接跨库只读查询，无需第二个数据源；数据库账号需额外授权：
+
+```sql
+GRANT SELECT ON `wfapp`.`app_conference` TO 'wfminutes'@'<db-net 网段>';
+```
+
+- 配置项（`config/application.properties`）：
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `owner.check.enabled` | `true` | 总开关；`false` = 退回"任何参会人都能开关纪要" |
+| `owner.check.table` | `wfapp.app_conference` | 表名（`db.table`）；历史版本实体叫 `conference`，可改配置适配 |
+| `owner.check.missing` | `allow` | 查不到会议记录 / 查询异常时：`allow`（放行，只记 WARN）/ `deny`（严格拒绝） |
+
+- 非主持人调用 `/api/minutes/start|stop` 返回业务错误 **`1006 仅会议主持人可开启/关闭会议纪要`**；
+- `status` 接口不做该校验（任何参会人都可查询按钮状态）。
+
 ## 客户端接口
 
 数据接口的鉴权分两层：

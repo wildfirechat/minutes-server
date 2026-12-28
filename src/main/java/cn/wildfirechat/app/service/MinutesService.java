@@ -32,6 +32,9 @@ public class MinutesService {
     private CallService callService;
 
     @Autowired
+    private OwnerCheckService ownerCheckService;
+
+    @Autowired
     private MeetingSummaryRepository meetingSummaryRepository;
 
     @Autowired
@@ -49,6 +52,11 @@ public class MinutesService {
             throw new BizException(ErrorCode.PARAM_ERROR, "缺少conferenceId");
         }
         conferenceId = conferenceId.trim();
+
+        // 仅主持人：服务端兜底校验（客户端也会隐藏入口，这里是防绕过）
+        if (!ownerCheckService.isOwner(conferenceId, userId)) {
+            throw new BizException(ErrorCode.PERMISSION_DENIED, "仅会议主持人可开启会议纪要");
+        }
 
         if (hasRunBefore(conferenceId)) {
             LOG.info("Minutes for conference {} already started or finished, skip join. requestedBy={}",
@@ -84,11 +92,16 @@ public class MinutesService {
      *
      * 幂等：本就不在纪要中时直接返回当前状态成功。
      */
-    public MinutesStatusResponse stop(String conferenceId) {
+    public MinutesStatusResponse stop(String conferenceId, String userId) {
         if (!StringUtils.hasText(conferenceId)) {
             throw new BizException(ErrorCode.PARAM_ERROR, "缺少conferenceId");
         }
         String id = conferenceId.trim();
+
+        // 仅主持人：与 start 同一套兜底校验
+        if (!ownerCheckService.isOwner(id, userId)) {
+            throw new BizException(ErrorCode.PERMISSION_DENIED, "仅会议主持人可关闭会议纪要");
+        }
 
         if (!callService.isLive(id)) {
             LOG.info("Minutes for conference {} is not running, nothing to stop", id);

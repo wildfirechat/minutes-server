@@ -2,7 +2,8 @@ import axios from 'axios'
 import { ElMessage } from 'element-plus'
 
 const api = axios.create({
-  baseURL: '',
+  // 子路径发布：跟随 vite base（/minutes/），保证请求落在 /minutes/webapi、/minutes/api/**
+  baseURL: import.meta.env.BASE_URL,
   headers: {
     'Content-Type': 'application/json'
   },
