@@ -14,19 +14,21 @@ import cn.wildfirechat.sdk.model.IMResult;
 import dev.onvoid.webrtc.media.video.VideoTrack;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import java.util.Optional;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.util.StringUtils;
 
 import javax.annotation.PostConstruct;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.Executor;
 
 @org.springframework.stereotype.Service
@@ -64,7 +66,65 @@ public class CallService {
     @Qualifier("asyncExecutor")
     private Executor executor;
 
-    private final Set<String> sessionMap = new ConcurrentSkipListSet<>();
+    /**
+     * 正在进行的会话（会议或通话），key 为会议ID / 通话ID。
+     *
+     * 同时记录发起方与连通状态，供客户端「是否已加入」查询使用。
+     * 使用 putIfAbsent 做原子占位，避免并发触发（HTTP 接口重试/双击）时重复入会。
+     */
+    private final Map<String, LiveSession> liveSessions = new ConcurrentHashMap<>();
+
+    /** 发起加入会议的结果 */
+    public enum JoinResult {
+        /** 本次真正发起了入会 */
+        JOINED_NOW,
+        /** 已在进行中，未重复入会 */
+        ALREADY_RUNNING,
+        /** 发起失败 */
+        FAILED
+    }
+
+    /** 一次会议/通话会话的内存态 */
+    public static class LiveSession {
+        private final String id;
+        /** true=会议，false=通话 */
+        private final boolean conference;
+        /** 发起者 IM userId；由会议通知触发时为 null */
+        private final String startedBy;
+        private final long startedAt;
+        private volatile boolean connected;
+
+        LiveSession(String id, boolean conference, String startedBy, long startedAt) {
+            this.id = id;
+            this.conference = conference;
+            this.startedBy = startedBy;
+            this.startedAt = startedAt;
+        }
+
+        public String getId() {
+            return id;
+        }
+
+        public boolean isConference() {
+            return conference;
+        }
+
+        public String getStartedBy() {
+            return startedBy;
+        }
+
+        public long getStartedAt() {
+            return startedAt;
+        }
+
+        public boolean isConnected() {
+            return connected;
+        }
+
+        void setConnected(boolean connected) {
+            this.connected = connected;
+        }
+    }
 
     //新版avenginekit不再使用单例，每个机器人/终端一个引擎实例，实例数量不受限制
     private AVEngineKit avEngineKit;
@@ -106,7 +166,7 @@ public class CallService {
         callSession.setAudioDevice(new AsrAudioDevice(conversation, callSession.getCallId(), robotImId, robotService, transcriptionRecordRepository, mWebsocketUrl, executor, false));
         callSession.setEventCallback(new CallCallback(callSession.getCallId(), conversation));
         callSession.setWebinarAudio(true);
-        sessionMap.add(callSession.getCallId());
+        liveSessions.put(callSession.getCallId(), new LiveSession(callSession.getCallId(), false, null, System.currentTimeMillis()));
         //单聊通话的会话target就是对方用户ID，先记录一份；群通话的参会人员由onParticipantJoined/onParticipantConnected回调记录
         if (conversation != null && conversation.getType() == ProtoConstants.ConversationType.ConversationType_Private) {
             recordParticipant(callSession.getCallId(), conversation.getTarget());
@@ -115,16 +175,105 @@ public class CallService {
     }
 
 
-    public void joinConference(String conferenceId, String pin, boolean advance) {
-        if(sessionMap.contains(conferenceId)) {
-            return;
+    /**
+     * 加入会议并开始实时转写。收到会议通知（IM 消息类型 408）时走这里。
+     * 保持原有签名，供消息回调路径复用。
+     */
+    public JoinResult joinConference(String conferenceId, String pin, boolean advance) {
+        return joinConference(conferenceId, pin, advance, null);
+    }
+
+    /**
+     * 加入会议并开始实时转写。
+     *
+     * @param conferenceId 会议ID
+     * @param pin          会议PIN码，无PIN的会议传 null/空
+     * @param advance      是否高级版音视频（新版SDK自动判断引擎类型，此参数保留兼容）
+     * @param startedBy    发起者 IM userId；由会议通知触发时传 null
+     * @return 本次是否真正发起了入会
+     */
+    public JoinResult joinConference(String conferenceId, String pin, boolean advance, String startedBy) {
+        if (conferenceId == null || conferenceId.isEmpty()) {
+            return JoinResult.FAILED;
         }
 
-        Conversation conversation = new Conversation(2, conferenceId, 0);
-        //新版接口参数为(conferenceId, pin, audience, webinarAudio, sendOnly, ...)，已移除advanceEngine参数（新版SDK自动判断会议引擎类型）
-        //会议纪要按参会人员私聊发送，CallCallback的conversation传null
-        CallSession callSession = avEngineKit.joinConference(conferenceId, pin, true, true, sendOnly, new AsrAudioDevice(conversation, conferenceId, robotImId, robotService, transcriptionRecordRepository, mWebsocketUrl, executor), new CallCallback(conferenceId, null), 0, null);
-        sessionMap.add(conferenceId);
+        // 原子占位：并发调用时只有一个线程能进入，其余直接返回已在进行中，避免重复入会
+        LiveSession session = new LiveSession(conferenceId, true, startedBy, System.currentTimeMillis());
+        if (liveSessions.putIfAbsent(conferenceId, session) != null) {
+            LOG.info("Conference {} is already running, skip duplicate join", conferenceId);
+            return JoinResult.ALREADY_RUNNING;
+        }
+
+        try {
+            Conversation conversation = new Conversation(2, conferenceId, 0);
+            //新版接口参数为(conferenceId, pin, audience, webinarAudio, sendOnly, ...)，已移除advanceEngine参数（新版SDK自动判断会议引擎类型）
+            //会议纪要按参会人员私聊发送，CallCallback的conversation传null
+            avEngineKit.joinConference(conferenceId, pin, true, true, sendOnly, new AsrAudioDevice(conversation, conferenceId, robotImId, robotService, transcriptionRecordRepository, mWebsocketUrl, executor), new CallCallback(conferenceId, null), 0, null);
+            LOG.info("Join conference {} initiated, startedBy={}", conferenceId, startedBy);
+            return JoinResult.JOINED_NOW;
+        } catch (Exception e) {
+            // 发起失败要释放占位，否则后续重试会被误判为「已在进行中」
+            liveSessions.remove(conferenceId, session);
+            LOG.error("Failed to join conference {}", conferenceId, e);
+            return JoinResult.FAILED;
+        }
+    }
+
+    /** 指定会议/通话当前是否在进行中（已发起且未结束） */
+    public boolean isLive(String id) {
+        return id != null && liveSessions.containsKey(id);
+    }
+
+    /** 获取进行中会话的内存态，不在进行中返回 null */
+    public LiveSession getLiveSession(String id) {
+        return id == null ? null : liveSessions.get(id);
+    }
+
+    /**
+     * 会话是否已连通。内存标记为连通时直接返回；否则回查 SDK 的实时会话状态，
+     * 避免 onCallStateUpdated 回调缺失导致状态永远停在「连接中」。
+     */
+    public boolean isConnected(String id) {
+        LiveSession live = getLiveSession(id);
+        if (live == null) {
+            return false;
+        }
+        if (live.isConnected()) {
+            return true;
+        }
+        try {
+            for (CallSession session : avEngineKit.getAllSessions()) {
+                if (session != null && id.equals(session.getCallId())
+                        && session.getCallState() == CallState.kWFAVEngineStateConnected) {
+                    live.setConnected(true);
+                    return true;
+                }
+            }
+        } catch (Exception e) {
+            LOG.warn("Failed to query SDK session state for {}", id, e);
+        }
+        return false;
+    }
+
+    /** 获取进行中会议的实时参会人列表（不含机器人自身）；查询失败返回空列表 */
+    public List<String> getLiveParticipants(String id) {
+        if (!isLive(id)) {
+            return Collections.emptyList();
+        }
+        try {
+            for (CallSession session : avEngineKit.getAllSessions()) {
+                if (session != null && id.equals(session.getCallId())) {
+                    Collection<String> participants = session.getParticipants();
+                    if (participants != null && !participants.isEmpty()) {
+                        return new ArrayList<>(participants);
+                    }
+                    break;
+                }
+            }
+        } catch (Exception e) {
+            LOG.warn("Failed to query participants for {}", id, e);
+        }
+        return Collections.emptyList();
     }
 
     private class CallCallback implements CallEventCallback {
@@ -140,7 +289,14 @@ public class CallService {
 
         @Override
         public void onCallStateUpdated(CallSession callSession, CallState state) {
-
+            LiveSession live = liveSessions.get(id);
+            if (live == null) {
+                return;
+            }
+            if (state == CallState.kWFAVEngineStateConnected) {
+                live.setConnected(true);
+                LOG.info("Session {} connected", id);
+            }
         }
 
         @Override
@@ -167,7 +323,7 @@ public class CallService {
 
         @Override
         public void onCallEnd(CallSession callSession, CallEndReason endReason) {
-            sessionMap.remove(id);
+            liveSessions.remove(id);
             if (conversation == null) {
                 //会议：校正、总结后按参会人员私聊发送纪要
                 meetingSummaryService.generateAndSendSummary(id, robotImId);

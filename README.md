@@ -139,6 +139,83 @@ robot.api_url=http://<IM服务IP>
 
 三项分别对应 `t_robot._uid`、`t_robot._secret` 以及 IM 服务的机器人 API 地址（默认 80 端口）。
 
+## 客户端接口
+
+数据接口的鉴权分两层：
+
+1. **会话鉴权**：`/api/*` 与 `/webapi/*` 由 `AuthFilter` 拦截，按优先级依次接受 `authToken` 请求头、`minutes_session` Cookie、`authCode` 请求头三种凭证；任一有效即放行，并把 `userId` 写入请求上下文。失败返回 HTTP 401（`1001` 缺少凭证 / `1002` 无效 authCode）。
+2. **资源权限**：会议详情类接口额外校验当前用户是该会议的参会人。
+
+`authToken` 由 `POST /webapi/login` 用 JSSDK 的 authCode 换取，放在响应头 `authToken` 中返回，有效期 30 分钟。
+
+### 开启会议纪要
+
+```
+POST /api/minutes/start
+Headers: authToken: <token>
+```
+
+```json
+{
+  "conferenceId": "2613800331",
+  "pin": "1234",
+  "advanced": false
+}
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `conferenceId` | 是 | 会议 ID |
+| `pin` | 否 | 会议 PIN 码，无 PIN 的会议可不传 |
+| `advanced` | 否 | 是否高级版音视频，默认 `false` |
+
+处理逻辑与 IM 推送会议通知（消息类型 408）后的处理**完全一致**：机器人入会、实时音频送 ASR、记录参会人、结束后校正总结并按参会人私聊发送纪要。
+
+响应（与状态接口同结构）：
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "conferenceId": "2613800331",
+    "joined": false,
+    "phase": "JOINING",
+    "hasSummary": false,
+    "startedAt": 1798443628817,
+    "endedAt": null,
+    "transcriptionCount": 0,
+    "participants": []
+  }
+}
+```
+
+> **返回的是「已受理」而非「已入会」**：入会信令是异步的，`joined` 要等 ICE 建连完成后才变为 `true`。客户端应轮询状态接口确认。
+>
+> **幂等**：会议已在纪要中、或该会议已经跑过一次纪要（有参会人记录/已有总结），都会直接返回当前状态成功，**不会重复入会**，也不会重复生成纪要。
+
+### 查询是否已加入
+
+```
+POST /api/minutes/status
+Headers: authToken: <token>
+```
+
+```json
+{ "conferenceId": "2613800331" }
+```
+
+`phase` 取值：
+
+| phase | 含义 | 客户端建议 |
+| --- | --- | --- |
+| `NOT_STARTED` | 从未开启纪要 | 显示「开启纪要」 |
+| `JOINING` | 已发起入会，尚未连通 | 显示「连接中」并轮询 |
+| `JOINED` | 已入会，正在转写（`joined=true`） | 显示「纪要中」并禁用按钮 |
+| `ENDED` | 已结束 | 显示「查看纪要」 |
+
+`joined` 字段等价于 `phase == JOINED`，客户端只判断这一个字段即可。
+
 ## 主要功能
 
 - 会议：加入会议，实时把转写内容发送到会议中，结束后校正、总结，并按参会人员私聊发送会议纪要

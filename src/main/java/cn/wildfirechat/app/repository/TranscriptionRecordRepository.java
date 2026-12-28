@@ -20,4 +20,7 @@ public interface TranscriptionRecordRepository extends JpaRepository<Transcripti
 
     @Query("SELECT t FROM TranscriptionRecord t WHERE t.conferenceId = ?1 ORDER BY t.createdAt ASC")
     Page<TranscriptionRecord> findPageByConferenceIdOrderByCreatedAtAsc(String conferenceId, Pageable pageable);
+
+    /** 该会议的转写条数，用于状态接口展示进度 */
+    long countByConferenceId(String conferenceId);
 }
